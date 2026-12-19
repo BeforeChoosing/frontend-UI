@@ -9,6 +9,7 @@ export function isCurrentUserMemoryKey(key: string, userId: string): boolean {
     || key.startsWith(`before-choosing:profile-exploration:use:${owner}:`)
     || key.startsWith(`before-choosing:growth-companion:use:${owner}:`)
     || key === `before-choosing:flow-progress:use:v1:${owner}`
+    || key === `before-choosing:active-hypothesis:${owner}`
     || (key.startsWith('before-choosing:dynamic-trial:') && key.endsWith(`:${owner}`))
     || (key.startsWith('before-choosing:trial-ui:') && key.endsWith(`:${owner}`));
 }

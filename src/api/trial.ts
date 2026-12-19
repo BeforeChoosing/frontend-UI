@@ -112,10 +112,10 @@ export async function getDynamicTrialCatalog(): Promise<ApiTrialTaskDefinition[]
   return tasks.map(normalizeDynamicTask);
 }
 
-export async function createDynamicTrialSession(taskId: TrialTaskId): Promise<ApiDynamicTrialSession> {
+export async function createDynamicTrialSession(taskId: TrialTaskId, hypothesisId?: string): Promise<ApiDynamicTrialSession> {
   const session = await apiRequest<ApiDynamicTrialSession>('/trial/workbench/sessions', {
     method: 'POST',
-    body: JSON.stringify({ task_id: taskId }),
+    body: JSON.stringify({ task_id: taskId, ...(hypothesisId ? { hypothesis_id: hypothesisId } : {}) }),
   });
   return normalizeDynamicSession(session);
 }

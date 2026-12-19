@@ -10,6 +10,7 @@ interface TrialExperienceEndScreenProps {
   onEnterProfile: () => void;
   onContinueExplore: () => void;
   evaluation?: ApiTrialEvaluation | null;
+  decisionNote?: string | null;
 }
 
 const CARD_ICONS = { Layers, Eye, Award, Crosshair, Compass } as const;
@@ -25,6 +26,7 @@ export const TrialExperienceEndScreen: React.FC<TrialExperienceEndScreenProps> =
   onEnterProfile,
   onContinueExplore,
   evaluation,
+  decisionNote,
 }) => {
   const [flippedCardIds, setFlippedCardIds] = useState<Record<string, boolean>>({});
   const totalPoolCards = useMemo(() => {
@@ -32,7 +34,7 @@ export const TrialExperienceEndScreen: React.FC<TrialExperienceEndScreenProps> =
     return [...allAccumulatedCards.filter(card => !updatedIds.has(card.id)), ...updatedCards];
   }, [allAccumulatedCards, updatedCards]);
   const pendingAbilityResults = useMemo(
-    () => (evaluation?.ability_applications || []).filter(application => application.card_id.startsWith('pending:')),
+    () => (evaluation?.ability_applications || []).filter(application => application.card_id.startsWith('pending:') && !application.card_id.startsWith('pending:hyp-')),
     [evaluation],
   );
 
@@ -62,8 +64,9 @@ export const TrialExperienceEndScreen: React.FC<TrialExperienceEndScreenProps> =
             <p className="text-xs font-normal leading-relaxed text-stone-600 sm:text-sm">
               {updatedCards.length > 0
                 ? `能力库已成功同步更新 ${updatedCards.length} 张卡片，实战证据将持续丰富你的职业画像。`
-                : '本次结果已保留。当前没有足够的能力应用证据，因此不会改写已有能力卡。'}
+                : decisionNote ? '本次任务结果已保存。' : '本次结果已保留。当前没有足够的能力应用证据，因此不会改写已有能力卡。'}
             </p>
+            {decisionNote && <p role="status" className="text-sm font-medium text-emerald-800">{decisionNote}</p>}
           </div>
         </motion.div>
 

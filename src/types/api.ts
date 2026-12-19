@@ -228,6 +228,29 @@ export interface ApiProfileCard extends ApiCardProposal {
   updated_at: string;
 }
 
+export type ApiHypothesisDecision = 'accept' | 'revise' | 'uncertain' | 'reject';
+
+export interface ApiAbilityHypothesis {
+  id: string;
+  proposal: ApiCardProposal;
+  origin: 'experience' | 'task';
+  status: 'pending' | 'accepted' | 'revised' | 'rejected';
+  last_decision?: ApiHypothesisDecision | null;
+  task_id?: TrialTaskId | null;
+  session_id?: string | null;
+  awaiting_decision: boolean;
+  tested_task_ids: TrialTaskId[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApiHypothesisTask {
+  hypothesis: ApiAbilityHypothesis;
+  task_id: TrialTaskId;
+  task_title: string;
+  reason: string;
+}
+
 export interface ProfileCardsResponse {
   version: number;
   updated_at?: string | null;
@@ -559,6 +582,7 @@ export interface ApiDynamicTrialAnswer {
   coach_usage: ApiDynamicTrialCoachUsage[];
   event_decision?: '维持' | '调整' | null;
   event_response: string;
+  hypothesis_id?: string | null;
 }
 
 export interface ApiDynamicTrialSession {

@@ -30,6 +30,7 @@ interface CareerExploreScreenProps {
   initialRecommendationCardSignature?: string | null;
   demoRecommendation?: ApiCareerRecommendation | null;
   onStartStageTwo: (taskId: TrialTaskId) => void;
+  unsurePanel?: React.ReactNode;
   onOpenWikiModal: () => void;
   onOpenCardDetail: (card: SkillCard) => void;
   onSlotsChange?: (slots: (SkillCard | null)[]) => void;
@@ -48,6 +49,7 @@ export const CareerExploreScreen: React.FC<CareerExploreScreenProps> = ({
   initialRecommendationCardSignature = null,
   demoRecommendation = null,
   onStartStageTwo,
+  unsurePanel,
   onOpenWikiModal,
   onOpenCardDetail,
   onSlotsChange,
@@ -642,6 +644,7 @@ export const CareerExploreScreen: React.FC<CareerExploreScreenProps> = ({
           </div>
         </div>
 
+        {unsurePanel}
       </div>
 
       {/* 

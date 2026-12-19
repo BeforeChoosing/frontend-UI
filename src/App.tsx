@@ -15,8 +15,12 @@ import { UserProfileScreen } from './components/UserProfileScreen';
 import { StageTransition } from './components/StageTransition';
 import { AppModeSwitcher } from './components/AppModeSwitcher';
 import { GrowthCompanionWidget } from './components/GrowthCompanionWidget';
+import { saveHypotheses } from './api/hypotheses';
+import { UnsureAbilitiesPanel } from './components/UnsureAbilitiesPanel';
+import { mapSkillCardToApiProposal } from './features/profile/profileAdapter';
+import { useHypotheses } from './hooks/useHypotheses';
 import { useProfileCards } from './hooks/useProfileCards';
-import type { ApiCareerRecommendation, ApiExperienceSummary, ProfileCardPatchRequest, TrialTaskId } from './types/api';
+import type { ApiAbilityHypothesis, ApiCareerRecommendation, ApiExperienceSummary, ProfileCardPatchRequest, TrialTaskId } from './types/api';
 import { loadDemoProgress, saveDemoProgress } from './services/demoProgress';
 import { createCareerSelectionSignature } from './services/careerRecommendationState';
 import { loadAppMode, saveAppMode, type AppMode } from './services/appMode';
@@ -91,6 +95,58 @@ export default function App() {
     removeCard,
     reset: resetProfile,
   } = useProfileCards(appMode === 'use' && auth.isLoggedIn, auth.user?.id);
+
+  const {
+    pending: unsureAbilities,
+    ready: hypothesesReady,
+    refresh: refreshHypotheses,
+  } = useHypotheses(appMode === 'use' && auth.isLoggedIn, auth.user?.id);
+  // Kept as a snapshot so the result page survives the list refresh after a decision.
+  const [activeHypothesis, setActiveHypothesis] = useState<ApiAbilityHypothesis | null>(null);
+  useEffect(() => {
+    // Never carry one sign-in's open test into the next.
+    if (!auth.user?.id) setActiveHypothesis(null);
+  }, [auth.user?.id]);
+  const activeHypothesisKey = auth.user?.id
+    ? `before-choosing:active-hypothesis:${encodeURIComponent(auth.user.id)}`
+    : null;
+  const storedHypothesisId = appMode === 'use' && activeHypothesisKey
+    ? window.localStorage.getItem(activeHypothesisKey)
+    : null;
+
+  useEffect(() => {
+    // Resume the test that was open before a page refresh.
+    if (!hypothesesReady || !storedHypothesisId || activeHypothesis) return;
+    const match = currentScreen === 'stage2'
+      ? unsureAbilities.find(item => item.id === storedHypothesisId && item.task_id)
+      : undefined;
+    if (match) setActiveHypothesis(match);
+    if (activeHypothesisKey && !match) {
+      window.localStorage.removeItem(activeHypothesisKey);
+      setHypothesisStorageRevision(value => value + 1);
+    }
+  }, [activeHypothesis, activeHypothesisKey, currentScreen, hypothesesReady, storedHypothesisId, unsureAbilities]);
+  const [, setHypothesisStorageRevision] = useState(0);
+
+  const clearCareerAdvice = () => {
+    setCareerRecommendation(null);
+    setCareerRecommendationCardSignature(null);
+  };
+
+  const keepUnsure = async (cards: SkillCard[], origin: 'experience' | 'task') => {
+    await saveHypotheses(cards.map(mapSkillCardToApiProposal), origin);
+    clearCareerAdvice();
+    await refreshHypotheses();
+  };
+
+  const startHypothesis = (hypothesis: ApiAbilityHypothesis) => {
+    if (!hypothesis.task_id) return;
+    if (activeHypothesisKey) window.localStorage.setItem(activeHypothesisKey, hypothesis.id);
+    setActiveHypothesis(hypothesis);
+    setSelectedTrialTaskId(hypothesis.task_id);
+    navigateToScreen('stage2');
+    window.scrollTo(0, 0);
+  };
 
   const restoreFormalProgress = (userId: string) => {
     const progress = loadDemoProgress('use', {}, window.localStorage, userId);
@@ -318,6 +374,9 @@ export default function App() {
     await clearProfileMemory();
     clearCurrentUserMemoryStorage(userId);
     resetProfile();
+    setActiveHypothesis(null);
+    if (activeHypothesisKey) window.localStorage.removeItem(activeHypothesisKey);
+    void refreshHypotheses();
     setUnlockedCards([]);
     setCurrentScreen('landing');
     setSelectedTrialTaskId('A-02');
@@ -357,6 +416,11 @@ export default function App() {
 
   const navigateToScreen = (screen: ScreenMode) => {
     setIsStageTwoFocusMode(false);
+    if (screen !== 'stage2') {
+      setActiveHypothesis(null);
+      if (activeHypothesisKey) window.localStorage.removeItem(activeHypothesisKey);
+      void refreshHypotheses();
+    }
     if (appMode === 'use' && !auth.isLoggedIn && screen !== 'landing') {
       setPendingScreen(screen);
       setIsAuthOpen(true);
@@ -393,6 +457,9 @@ export default function App() {
     : auth.isLoggedIn && profileOwnerId === auth.user?.id
       ? persistedCards
       : [];
+  const unsurePanel = appMode === 'use'
+    ? <UnsureAbilitiesPanel items={unsureAbilities} onStart={startHypothesis} />
+    : null;
   const visibleAuth: UserAuth = appMode === 'use' ? auth : { isLoggedIn: false };
 
   // Dynamic subtle ambient glows matching Craft.do warm paper workspace
@@ -497,7 +564,10 @@ export default function App() {
                   }
                   const storedCards = await confirmCards(newCards);
                   setUnlockedCards(prev => mergeCardsById(prev, storedCards));
+                  await refreshHypotheses();
                 }}
+                onKeepUnsure={appMode === 'use' ? cards => keepUnsure(cards, 'experience') : undefined}
+                unsurePanel={unsurePanel}
                 onWithdrawConfirmedCard={async (cardId) => {
                   if (appMode === 'demo') {
                     setDemoUnlockedCards(prev => prev.filter(card => card.id !== cardId));
@@ -528,6 +598,7 @@ export default function App() {
                 initialRecommendation={careerRecommendation}
                 initialRecommendationCardSignature={careerRecommendationCardSignature}
                 demoRecommendation={appMode === 'demo' ? DEMO_CAREER_RECOMMENDATION : null}
+                unsurePanel={unsurePanel}
                 onStartStageTwo={(taskId) => {
                   setSelectedTrialTaskId(taskId);
                   navigateToScreen('stage2');
@@ -543,10 +614,23 @@ export default function App() {
             </StageTransition>
           )}
 
-          {currentScreen === 'stage2' && (
-            <StageTransition key={`stage2-${appMode}-${auth.user?.id || 'anonymous'}-${demoReplayId}`}>
+          {currentScreen === 'stage2' && storedHypothesisId && !activeHypothesis && (
+            <div key="stage2-restoring" className="grid min-h-[calc(100vh-64px)] place-items-center text-sm text-stone-500">正在准备小任务…</div>
+          )}
+
+          {currentScreen === 'stage2' && !(storedHypothesisId && !activeHypothesis) && (
+            <StageTransition key={`stage2-${appMode}-${auth.user?.id || 'anonymous'}-${demoReplayId}-${activeHypothesis?.id || 'plain'}`}>
               <DynamicTrialTaskScreen
-                taskId={selectedTrialTaskId}
+                taskId={activeHypothesis?.task_id || selectedTrialTaskId}
+                hypothesis={activeHypothesis}
+                onHypothesisDecided={async () => {
+                  if (activeHypothesisKey) window.localStorage.removeItem(activeHypothesisKey);
+                  clearCareerAdvice();
+                  const storedCards = await refreshProfile();
+                  setUnlockedCards(prev => mergeCardsById(prev, storedCards));
+                  await refreshHypotheses();
+                }}
+                onKeepUnsure={appMode === 'use' ? cards => keepUnsure(cards, 'task') : undefined}
                 confirmedCards={activeCards}
                 demoMode={appMode === 'demo'}
                 userId={appMode === 'use' ? auth.user?.id : undefined}

@@ -7,7 +7,7 @@ import {
 export { isApiRequestAllowedInMode, shouldAttachAccessToken } from '../services/requestModePolicy';
 
 const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || '/api/v1'
+  import.meta.env?.VITE_API_BASE_URL || '/api/v1'
 ).replace(/\/$/, '');
 
 const ACCESS_TOKEN_KEY = 'before-choosing:auth-token:v1';

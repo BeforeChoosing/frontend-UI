@@ -5,7 +5,9 @@ import { getDynamicTrialCatalog } from '../api/trial';
 import { getLocalDemoTrialCatalog } from '../data/demoTrialCatalog';
 import type { SkillCard } from '../types';
 import type {
+  ApiAbilityHypothesis,
   ApiDynamicTrialAnswer,
+  ApiDynamicTrialSession,
   ApiObservedEvidence,
   ApiTrialEvaluation,
   ApiTrialTaskDefinition,
@@ -15,6 +17,7 @@ import { TrialCardPlayScreen } from './TrialCardPlayScreen';
 import { TrialWorkbenchScreen } from './TrialWorkbenchScreen';
 import { TrialTaskMapScreen } from './TrialTaskMapScreen';
 import { TrialExperienceEndScreen } from './TrialExperienceEndScreen';
+import { HypothesisDecisionView } from './HypothesisDecisionView';
 import { trialStepKey } from '../services/demoProgress';
 import {
   createDemoObservedEvidence,
@@ -35,6 +38,10 @@ interface DynamicTrialTaskScreenProps {
   onFocusModeChange?: (focused: boolean) => void;
   demoMode?: boolean;
   userId?: string;
+  /** The unsure ability this task is testing, when the student started from one. */
+  hypothesis?: ApiAbilityHypothesis | null;
+  onHypothesisDecided?: (result: ApiAbilityHypothesis) => Promise<unknown> | void;
+  onKeepUnsure?: (cards: SkillCard[]) => Promise<unknown> | void;
 }
 
 interface TrialEvaluationViewProps {
@@ -69,8 +76,33 @@ function deriveTrialUpdateCards(
   return cards;
 }
 
+// The preset abilities carry no category, which later task matching relies on.
+const PRESET_ABILITY_CATEGORY: Record<string, SkillCard['category']> = {
+  数据驱动判断能力: '数据驱动',
+  模型评测能力: '技术落地',
+  AI场景判断能力: '技术落地',
+  Agent流程设计能力: '产品策略',
+  技术产品判断能力: '技术落地',
+  系统性问题诊断能力: '数据驱动',
+  实验验证设计能力: '数据驱动',
+  指标设计能力: '数据驱动',
+  需求拆解能力: '洞察分析',
+  优先级判断能力: '产品策略',
+};
+
+const DECISION_NOTES: Record<ApiAbilityHypothesis['status'], (title: string) => string> = {
+  accepted: title => `“${title}”已经放进你的能力卡。`,
+  revised: title => `已按你的说法改成“${title}”，放进了能力卡。`,
+  pending: title => `“${title}”先留着，以后可以换个任务再试。`,
+  rejected: title => `好的，“${title}”不算你的能力，以后不再提。`,
+};
+
 function AutomaticTrialAbilityUpdate({
   task,
+  session,
+  hypothesis,
+  onHypothesisDecided,
+  onKeepUnsure,
   evaluation,
   confirmedCards,
   onUpdateCards,
@@ -78,6 +110,10 @@ function AutomaticTrialAbilityUpdate({
   onContinueExplore,
 }: {
   task: ApiTrialTaskDefinition;
+  session: ApiDynamicTrialSession;
+  hypothesis?: ApiAbilityHypothesis | null;
+  onHypothesisDecided?: (result: ApiAbilityHypothesis) => Promise<unknown> | void;
+  onKeepUnsure?: (cards: SkillCard[]) => Promise<unknown> | void;
   evaluation: ApiTrialEvaluation;
   confirmedCards: SkillCard[];
   onUpdateCards?: (cards: SkillCard[]) => Promise<unknown> | void;
@@ -86,11 +122,13 @@ function AutomaticTrialAbilityUpdate({
 }) {
   const [updatedCards] = useState(() => deriveTrialUpdateCards(task, evaluation, confirmedCards));
   const pendingApplications = useMemo(
-    () => (evaluation.ability_applications || []).filter(item => item.card_id.startsWith('pending:')),
+    () => (evaluation.ability_applications || []).filter(item => item.card_id.startsWith('pending:') && !item.card_id.startsWith('pending:hyp-')),
     [evaluation],
   );
+  const [decided, setDecided] = useState<ApiAbilityHypothesis | null>(null);
+  const awaitingHypothesis = Boolean(hypothesis) && !decided;
   const [pendingDecisions, setPendingDecisions] = useState<Record<string, 'candidate' | 'new' | 'merge'>>(
-    () => Object.fromEntries(pendingApplications.map(item => [item.card_id, 'candidate'])),
+    {},
   );
   const [mergeTargets, setMergeTargets] = useState<Record<string, string>>(
     () => Object.fromEntries(pendingApplications.map(item => [item.card_id, confirmedCards[0]?.id || ''])),
@@ -100,23 +138,29 @@ function AutomaticTrialAbilityUpdate({
   );
   const syncStartedRef = useRef(false);
 
-  const syncCards = (cards: SkillCard[]) => {
+  const syncCards = (cards: SkillCard[], unsure: SkillCard[] = []) => {
     setSyncStatus('syncing');
-    void Promise.resolve(onUpdateCards?.(cards))
+    // The API rejects empty lists, and there is nothing to save in that case.
+    const saveCards = cards.length > 0 ? Promise.resolve(onUpdateCards?.(cards)) : Promise.resolve();
+    void saveCards
+      .then(() => (unsure.length > 0 ? onKeepUnsure?.(unsure) : undefined))
       .then(() => setSyncStatus('ready'))
       .catch(() => setSyncStatus('error'));
   };
 
   useEffect(() => {
-    if (syncStartedRef.current || pendingApplications.length > 0) return;
+    if (awaitingHypothesis || syncStartedRef.current || pendingApplications.length > 0) return;
     syncStartedRef.current = true;
     syncCards(updatedCards);
-  }, [pendingApplications.length, updatedCards]);
+  }, [awaitingHypothesis, pendingApplications.length, updatedCards]);
+
+  const allChosen = pendingApplications.every(item => pendingDecisions[item.card_id]);
 
   const confirmPendingDecisions = () => {
+    if (!allChosen) return;
+    const unsureCards: SkillCard[] = [];
     const pendingCards = pendingApplications.flatMap((application, index) => {
-      const decision = pendingDecisions[application.card_id] || 'candidate';
-      if (decision === 'candidate') return [];
+      const decision = pendingDecisions[application.card_id];
       const targetId = mergeTargets[application.card_id];
       if (decision === 'merge' && !targetId) return [];
       const card: SkillCard = {
@@ -144,10 +188,33 @@ function AutomaticTrialAbilityUpdate({
           sourceRefs: application.evidence_refs,
         }],
       };
+      if (decision === 'candidate') {
+        unsureCards.push({
+          ...card,
+          category: PRESET_ABILITY_CATEGORY[application.card_title] || card.category,
+          description: session.answer.pending_abilities.find(item => item.id === application.card_id)?.description || card.description,
+        });
+        return [];
+      }
       return [{ ...card, id: `${card.id}-${index + 1}` }];
     });
-    syncCards([...updatedCards, ...pendingCards]);
+    syncCards([...updatedCards, ...pendingCards], unsureCards);
   };
+
+  if (hypothesis && !decided) {
+    return (
+      <HypothesisDecisionView
+        hypothesis={hypothesis}
+        task={task}
+        session={session}
+        onDecided={async result => {
+          await onHypothesisDecided?.(result);
+          setDecided(result);
+          window.scrollTo(0, 0);
+        }}
+      />
+    );
+  }
 
   if (syncStatus === 'choosing') {
     return (
@@ -157,7 +224,7 @@ function AutomaticTrialAbilityUpdate({
           <p className="mt-2 text-xs leading-5 text-stone-500">任务结果已经生成。你可以把证据合并到已有能力、新增长期能力卡，或暂时只保留为候选证据。</p>
           <div className="mt-5 space-y-3">
             {pendingApplications.map(application => {
-              const decision = pendingDecisions[application.card_id] || 'candidate';
+              const decision = pendingDecisions[application.card_id];
               return <div key={application.card_id} className="rounded-2xl border border-stone-200 p-4">
                 <p className="text-sm font-semibold text-stone-900">{application.card_title}</p>
                 <p className="mt-1 text-xs leading-5 text-stone-600">{application.basis}</p>
@@ -168,7 +235,7 @@ function AutomaticTrialAbilityUpdate({
               </div>;
             })}
           </div>
-          <button type="button" onClick={confirmPendingDecisions} className="mt-5 rounded-full bg-stone-900 px-5 py-2.5 text-sm text-white">确认去向并保存</button>
+          <button type="button" disabled={!allChosen} onClick={confirmPendingDecisions} className="mt-5 rounded-full bg-stone-900 px-5 py-2.5 text-sm text-white disabled:opacity-40">确认去向并保存</button>
         </div>
       </div>
     );
@@ -190,6 +257,7 @@ function AutomaticTrialAbilityUpdate({
       updatedCards={updatedCards}
       allAccumulatedCards={confirmedCards}
       evaluation={evaluation}
+      decisionNote={decided ? DECISION_NOTES[decided.status](decided.proposal.title) : null}
       onEnterProfile={onEnterProfile}
       onContinueExplore={onContinueExplore}
     />
@@ -390,16 +458,19 @@ export const DynamicTrialTaskScreen: React.FC<DynamicTrialTaskScreenProps> = ({
   onFocusModeChange,
   demoMode = false,
   userId,
+  hypothesis = null,
+  onHypothesisDecided,
+  onKeepUnsure,
 }) => {
   const progressMode = demoMode ? 'demo' : 'use';
   const [activeTaskId, setActiveTaskId] = useState<TrialTaskId>(taskId);
   const [selectedMapTaskId, setSelectedMapTaskId] = useState<TrialTaskId>(taskId);
-  const [showTaskMap, setShowTaskMap] = useState(true);
+  const [showTaskMap, setShowTaskMap] = useState(!hypothesis);
   const [taskCatalog, setTaskCatalog] = useState<ApiTrialTaskDefinition[]>([]);
   const [taskCatalogStatus, setTaskCatalogStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [taskCatalogError, setTaskCatalogError] = useState<string | null>(null);
   const [taskCatalogReloadNonce, setTaskCatalogReloadNonce] = useState(0);
-  const { task, session, status, error, save, revealEvent, requestCoach, submit, retry, restart } = useDynamicTrialTask(activeTaskId, progressMode, userId);
+  const { task, session, status, error, save, revealEvent, requestCoach, submit, retry, restart } = useDynamicTrialTask(activeTaskId, progressMode, userId, hypothesis?.id);
   const [stepIndex, setStepIndex] = useState(() => {
     const saved = Number(window.localStorage.getItem(trialStepKey(activeTaskId, progressMode, userId)));
     return Number.isInteger(saved) && saved >= 0 && saved < 5 ? saved : 0;
@@ -474,7 +545,8 @@ export const DynamicTrialTaskScreen: React.FC<DynamicTrialTaskScreenProps> = ({
     // rounds stay visible and the user explicitly continues to the briefing.
     setPhase('card-play');
     const savedStep = Number(window.localStorage.getItem(trialStepKey(activeTaskId, progressMode, userId)));
-    if (Number.isInteger(savedStep) && savedStep >= 0 && savedStep < task.steps.length) {
+    // The saved step belongs to the ordinary run of this task, not to a test.
+    if (!hypothesis && Number.isInteger(savedStep) && savedStep >= 0 && savedStep < task.steps.length) {
       setStepIndex(savedStep);
     } else {
       const firstIncomplete = task.steps.findIndex(step => !nextAnswer.step_answers[step.id]?.trim());
@@ -490,7 +562,7 @@ export const DynamicTrialTaskScreen: React.FC<DynamicTrialTaskScreenProps> = ({
   }, [onFocusModeChange, phase]);
 
   useEffect(() => {
-    if (!demoMode && !userId) return;
+    if (hypothesis || (!demoMode && !userId)) return;
     window.localStorage.setItem(trialStepKey(activeTaskId, progressMode, userId), String(stepIndex));
   }, [activeTaskId, demoMode, progressMode, stepIndex, userId]);
 
@@ -545,7 +617,7 @@ export const DynamicTrialTaskScreen: React.FC<DynamicTrialTaskScreenProps> = ({
           <p className="mt-2 text-sm leading-6 text-stone-500">{error || '加载失败，请稍后重试。'}</p>
           <div className="mt-5 flex justify-center gap-2">
             <button type="button" onClick={retry} className="craft-btn-black px-4 py-2 text-xs">重新加载</button>
-            <button type="button" onClick={() => setShowTaskMap(true)} className="craft-btn-secondary px-4 py-2 text-xs">返回任务地图</button>
+            <button type="button" onClick={() => hypothesis ? onBackToExplore() : setShowTaskMap(true)} className="craft-btn-secondary px-4 py-2 text-xs">{hypothesis ? '返回' : '返回任务地图'}</button>
           </div>
         </div>
       </div>
@@ -615,6 +687,11 @@ export const DynamicTrialTaskScreen: React.FC<DynamicTrialTaskScreenProps> = ({
   };
 
   const handleBackToTaskMap = () => {
+    if (hypothesis) {
+      onFocusModeChange?.(false);
+      onBackToExplore();
+      return;
+    }
     setWorkbenchActive(false);
     onFocusModeChange?.(false);
     setPhase('card-play');
@@ -692,6 +769,10 @@ export const DynamicTrialTaskScreen: React.FC<DynamicTrialTaskScreenProps> = ({
         >
           <AutomaticTrialAbilityUpdate
             task={task}
+            session={session}
+            hypothesis={hypothesis}
+            onHypothesisDecided={onHypothesisDecided}
+            onKeepUnsure={onKeepUnsure}
             evaluation={evaluation}
             confirmedCards={confirmedCards}
             onUpdateCards={onUpdateCardsFromTrial}
@@ -708,6 +789,9 @@ export const DynamicTrialTaskScreen: React.FC<DynamicTrialTaskScreenProps> = ({
           transition={{ type: 'spring', stiffness: 320, damping: 32, mass: 0.75 }}
           className="block"
         >
+          {hypothesis && (
+            <p role="status" className="mx-4 mt-4 max-w-5xl rounded-2xl lg:mx-auto border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">这次想试试：<strong>{hypothesis.proposal.title}</strong>。做完以后，由你决定它像不像你。</p>
+          )}
           <TrialCardPlayScreen
             task={task}
             cards={confirmedCards}

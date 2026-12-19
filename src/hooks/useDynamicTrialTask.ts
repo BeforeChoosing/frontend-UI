@@ -44,12 +44,15 @@ function storageKey(taskId: TrialTaskId, namespace: 'demo' | 'use', userId?: str
     : `before-choosing:dynamic-trial:demo:${taskId}`;
 }
 
-async function resolveDynamicTrial(taskId: TrialTaskId, namespace: 'demo' | 'use', userId?: string): Promise<LoadedDynamicTrial> {
+async function resolveDynamicTrial(taskId: TrialTaskId, namespace: 'demo' | 'use', userId?: string, hypothesisId?: string): Promise<LoadedDynamicTrial> {
   if (namespace === 'demo') {
     const task = getLocalDemoTrialTask(taskId);
     return { task, session: createLocalDemoTrialSession(task) };
   }
   const task = await getDynamicTrialTask(taskId);
+  // The server keeps one session per ability under test and returns the open one,
+  // including a submitted task that still needs the student's decision.
+  if (hypothesisId) return { task, session: await createDynamicTrialSession(taskId, hypothesisId) };
   let session: ApiDynamicTrialSession | null = null;
   const storedId = window.localStorage.getItem(storageKey(taskId, namespace, userId));
 
@@ -77,19 +80,19 @@ async function resolveDynamicTrial(taskId: TrialTaskId, namespace: 'demo' | 'use
   return { task, session };
 }
 
-function loadDynamicTrial(taskId: TrialTaskId, namespace: 'demo' | 'use', userId?: string): Promise<LoadedDynamicTrial> {
-  const pendingKey = `${namespace}:${userId || 'anonymous'}:${taskId}`;
+function loadDynamicTrial(taskId: TrialTaskId, namespace: 'demo' | 'use', userId?: string, hypothesisId?: string): Promise<LoadedDynamicTrial> {
+  const pendingKey = `${namespace}:${userId || 'anonymous'}:${taskId}:${hypothesisId || ''}`;
   const pending = pendingTrialLoads.get(pendingKey);
   if (pending) return pending;
 
-  const request = resolveDynamicTrial(taskId, namespace, userId).finally(() => {
+  const request = resolveDynamicTrial(taskId, namespace, userId, hypothesisId).finally(() => {
     if (pendingTrialLoads.get(pendingKey) === request) pendingTrialLoads.delete(pendingKey);
   });
   pendingTrialLoads.set(pendingKey, request);
   return request;
 }
 
-export function useDynamicTrialTask(taskId: TrialTaskId, namespace: 'demo' | 'use' = 'use', userId?: string) {
+export function useDynamicTrialTask(taskId: TrialTaskId, namespace: 'demo' | 'use' = 'use', userId?: string, hypothesisId?: string) {
   const [task, setTask] = useState<ApiTrialTaskDefinition | null>(null);
   const [session, setSession] = useState<ApiDynamicTrialSession | null>(null);
   const [status, setStatus] = useState<DynamicTrialStatus>('loading');
@@ -104,7 +107,7 @@ export function useDynamicTrialTask(taskId: TrialTaskId, namespace: 'demo' | 'us
       setStatus('loading');
       setError(null);
       try {
-        const { task: taskResponse, session: sessionResponse } = await loadDynamicTrial(taskId, namespace, userId);
+        const { task: taskResponse, session: sessionResponse } = await loadDynamicTrial(taskId, namespace, userId, hypothesisId);
         if (!cancelled) {
           setTask(taskResponse);
           setSession(sessionResponse);
@@ -119,7 +122,7 @@ export function useDynamicTrialTask(taskId: TrialTaskId, namespace: 'demo' | 'us
     };
     void load();
     return () => { cancelled = true; };
-  }, [namespace, reloadNonce, taskId, userId]);
+  }, [hypothesisId, namespace, reloadNonce, taskId, userId]);
 
   const run = useCallback(async <T extends ApiDynamicTrialSession>(
     state: DynamicTrialStatus,

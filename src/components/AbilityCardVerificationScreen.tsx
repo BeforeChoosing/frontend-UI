@@ -31,6 +31,8 @@ interface AbilityCardVerificationScreenProps {
   initialExperience: ApiExperienceSummary | null;
   allAccumulatedCards: SkillCard[];
   onConfirmAndSaveToPool: (newCards: SkillCard[]) => Promise<void> | void;
+  onKeepUnsure?: (cards: SkillCard[]) => Promise<unknown> | void;
+  unsurePanel?: React.ReactNode;
   onWithdrawConfirmedCard: (cardId: string) => Promise<void> | void;
   onContinueSupplement: (mode: 'current' | 'new') => void;
   onStartCareerExplore: () => void;
@@ -47,6 +49,8 @@ export const AbilityCardVerificationScreen: React.FC<AbilityCardVerificationScre
   initialExperience,
   allAccumulatedCards,
   onConfirmAndSaveToPool,
+  onKeepUnsure,
+  unsurePanel,
   onWithdrawConfirmedCard,
   onContinueSupplement,
   onStartCareerExplore,
@@ -165,8 +169,9 @@ export const AbilityCardVerificationScreen: React.FC<AbilityCardVerificationScre
   // Submit confirmed cards & transition to 'added_pool' library view
   const handleConfirmAndAdd = async () => {
     const confirmed = cards.filter(c => cardStatuses[c.id] === 'confirmed');
-    if (confirmed.length === 0) {
-      alert('请至少保留 1 张符合你的能力卡。');
+    const unsure = onKeepUnsure ? cards.filter(c => (cardStatuses[c.id] || 'unsure') === 'unsure') : [];
+    if (confirmed.length + unsure.length === 0) {
+      alert('请至少保留 1 张能力卡。');
       return;
     }
 
@@ -174,7 +179,8 @@ export const AbilityCardVerificationScreen: React.FC<AbilityCardVerificationScre
     setSaveError(null);
 
     try {
-      await onConfirmAndSaveToPool(confirmed);
+      if (confirmed.length > 0) await onConfirmAndSaveToPool(confirmed);
+      if (unsure.length > 0) await onKeepUnsure?.(unsure);
       const experienceStorageKey = `before-choosing:confirmed-experience:${storageNamespace}`;
       if (experienceCard && experienceStatus === 'confirmed') {
         window.localStorage.setItem(experienceStorageKey, JSON.stringify(experienceCard));
@@ -221,6 +227,7 @@ export const AbilityCardVerificationScreen: React.FC<AbilityCardVerificationScre
   };
 
   const confirmedCount = Object.values(cardStatuses).filter(s => s === 'confirmed').length;
+  const unsureCount = onKeepUnsure ? Object.values(cardStatuses).filter(s => s === 'unsure').length : 0;
   
   // Total cards in pool after this confirmation
   const totalPoolCards = (() => {
@@ -342,13 +349,13 @@ export const AbilityCardVerificationScreen: React.FC<AbilityCardVerificationScre
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-stone-200 bg-stone-100"><Layers className="h-4 w-4 text-stone-700" /></div>
             <div>
               <h3 className="font-serif text-sm font-semibold text-stone-900">收录至个人长期能力卡库</h3>
-              <p className="mt-1 text-xs text-stone-500">已选 <strong className="text-stone-900">{confirmedCount}</strong> / {cards.length} 张能力卡 · 待确认与排除的卡片不会收录</p>
+              <p className="mt-1 text-xs text-stone-500">已选 <strong className="text-stone-900">{confirmedCount}</strong> / {cards.length} 张能力卡 · {onKeepUnsure ? '“待确认”的会另外留着，之后可以做个小任务试试；“不像我”的不保存' : '待确认与排除的卡片不会收录'}</p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={handleTriggerRegenerate} disabled={isRegenerating || isSaving} className="flex items-center gap-1 rounded-full border border-stone-200 px-3 py-2.5 text-xs text-stone-700 disabled:opacity-40"><RefreshCw className="h-3.5 w-3.5" />{isRegenerating ? '整理中…' : '重新整理'}</button>
-            <button type="button" id="btn-save-cards-to-pool" onClick={handleConfirmAndAdd} disabled={isSaving || confirmedCount === 0 || !!editingCardId || isEditingExperience} className="flex items-center justify-center gap-2 rounded-full bg-stone-900 px-5 py-2.5 text-xs font-medium text-white shadow-sm disabled:cursor-not-allowed disabled:opacity-40">
-              <Layers className="h-3.5 w-3.5 text-stone-300" />{isSaving ? '保存中…' : `收录所选能力（${confirmedCount} 张）`}<ArrowRight className="h-3 w-3" />
+            <button type="button" id="btn-save-cards-to-pool" onClick={handleConfirmAndAdd} disabled={isSaving || confirmedCount + unsureCount === 0 || !!editingCardId || isEditingExperience} className="flex items-center justify-center gap-2 rounded-full bg-stone-900 px-5 py-2.5 text-xs font-medium text-white shadow-sm disabled:cursor-not-allowed disabled:opacity-40">
+              <Layers className="h-3.5 w-3.5 text-stone-300" />{isSaving ? '保存中…' : unsureCount > 0 ? `保存（${confirmedCount} 张像我，${unsureCount} 张待确认）` : `收录所选能力（${confirmedCount} 张）`}<ArrowRight className="h-3 w-3" />
             </button>
           </div>
         </section>
@@ -398,7 +405,7 @@ export const AbilityCardVerificationScreen: React.FC<AbilityCardVerificationScre
               本轮材料确认了 <span className="text-amber-800 font-bold font-mono">{confirmedThisRound.length || confirmedCount}</span> 张能力卡。
             </h2>
             <p className="text-xs sm:text-sm text-stone-600 leading-relaxed font-normal">
-              只有你确认过的内容才会保存。后面的小任务会帮你看看这些优势如何用出来。
+              {onKeepUnsure ? '这里只放你确认过的能力。还不确定的单独留在下面，不会当成你已经会的。' : '只有你确认过的内容才会保存。后面的小任务会帮你看看这些优势如何用出来。'}
             </p>
           </div>
         </motion.div>
@@ -525,6 +532,7 @@ export const AbilityCardVerificationScreen: React.FC<AbilityCardVerificationScre
           </div>
         </motion.div>
 
+        {unsurePanel}
       </div>
 
       {/* 
